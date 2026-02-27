@@ -48,6 +48,11 @@ class EventController extends Controller
         $perPage = $request->get('per_page', 8);
         $query = Event::query();
 
+        // Exclude past events by default (unless include_past=true)
+        if (!$request->boolean('include_past')) {
+            $query->where('event_datetime', '>=', now());
+        }
+
         // Filter by club_id if provided
         if ($request->filled('club_id')) {
             $query->where('club_id', $request->club_id);
@@ -100,6 +105,11 @@ class EventController extends Controller
         $query = Event::whereHas('registrations', function ($q) use ($user) {
             $q->where('user_id', $user->id);
         });
+
+        // Exclude past events by default (unless include_past=true)
+        if (!$request->boolean('include_past')) {
+            $query->where('event_datetime', '>=', now());
+        }
 
         // Handle time_filter (today, this_week, this_month)
         if ($request->filled('time_filter') && !$request->filled('start_date') && !$request->filled('end_date')) {

@@ -155,16 +155,6 @@ class UserController extends Controller
             'username'   => 'sometimes|required|unique:users,username,' . $id,
             'first_name' => 'sometimes|required|string',
             'last_name'  => 'sometimes|required|string',
-            'email'      => [
-                'sometimes',
-                'unique:users,email,' . $id,
-                'email',
-                function ($attribute, $value, $fail) {
-                    if (!str_ends_with($value, '@mu.edu.lb')) {
-                        $fail('The ' . $attribute . ' must be an email address with the domain @mu.edu.lb.');
-                    }
-                },
-            ],
             'password'   => 'sometimes|required|min:6',
             'avatar'     => 'sometimes|nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
             'bio'        => 'sometimes|nullable|string',
