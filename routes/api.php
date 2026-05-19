@@ -23,6 +23,7 @@ use App\Http\Controllers\ClubController;
 use App\Http\Controllers\GoogleAuthController;
 use App\Http\Controllers\AIQuizController;
 use App\Http\Controllers\ResourceReportController;
+use App\Http\Controllers\TutoringOfferController;
 
 
 // Auth routes (public)
@@ -241,4 +242,17 @@ Route::middleware('auth:sanctum')->group(function () {
     // AI Quiz routes
     Route::get('/resources/{resourceId}/generate-quiz', [AIQuizController::class, 'generate']);
     Route::get('/resources/{resourceId}/generate-summary', [AIQuizController::class, 'generateSummary']);
+
+    // Tutoring routes
+    Route::get('/tutoring-offers/my', [TutoringOfferController::class, 'myOffers']);
+    Route::get('/tutoring-offers', [TutoringOfferController::class, 'index']);
+    Route::post('/tutoring-offers', [TutoringOfferController::class, 'store']);
+    Route::get('/tutoring-offers/{id}', [TutoringOfferController::class, 'show']);
+    Route::put('/tutoring-offers/{id}', [TutoringOfferController::class, 'update']);
+    Route::delete('/tutoring-offers/{id}', [TutoringOfferController::class, 'destroy']);
+    Route::post('/tutoring-offers/{id}/request', [TutoringOfferController::class, 'sendRequest']);
+    Route::get('/tutoring-requests/incoming', [TutoringOfferController::class, 'incomingRequests']);
+    Route::get('/tutoring-requests/outgoing', [TutoringOfferController::class, 'outgoingRequests']);
+    Route::put('/tutoring-requests/{id}', [TutoringOfferController::class, 'updateRequest']);
+    Route::delete('/tutoring-requests/{id}', [TutoringOfferController::class, 'withdrawRequest']);
 });
