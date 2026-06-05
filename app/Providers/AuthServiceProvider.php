@@ -5,7 +5,9 @@ namespace App\Providers;
 use Illuminate\Foundation\Support\Providers\AuthServiceProvider as ServiceProvider;
 use Illuminate\Support\Facades\Gate;
 use App\Models\SectionRequest;
+use App\Models\User;
 use App\Policies\SectionRequestPolicy;
+use App\Policies\UserPolicy;
 
 class AuthServiceProvider extends ServiceProvider
 {
@@ -16,6 +18,7 @@ class AuthServiceProvider extends ServiceProvider
      */
     protected $policies = [
         SectionRequest::class => SectionRequestPolicy::class,
+        User::class           => UserPolicy::class,
     ];
 
     /**

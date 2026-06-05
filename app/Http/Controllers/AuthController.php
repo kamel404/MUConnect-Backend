@@ -73,9 +73,6 @@ class AuthController extends Controller
             $user->assignRole($studentRole);
         }
 
-        // Create token with abilities based on role
-        $token = $user->createToken('auth_token', $user->getRoleNames())->plainTextToken;
-
         // Send verification email
         $verificationUrl = \Illuminate\Support\Facades\URL::temporarySignedRoute(
             'verification.verify',
@@ -103,14 +100,8 @@ class AuthController extends Controller
             \Log::error('Failed to create welcome notification: '.$e->getMessage());
         }
 
-        // Load relationships for response
-        $user->load(['faculty', 'major', 'roles']);
-
         return response()->json([
-            'message' => 'User created successfully',
-            'user' => $user,
-            'token' => $token,
-            'token_type' => 'Bearer'
+            'message' => 'Account created. Please check your email to verify your address before logging in.',
         ], 201);
     }
 
@@ -152,7 +143,7 @@ class AuthController extends Controller
         }
 
         // No token deletion here, so multiple tokens can exist per user
-        $token = $user->createToken('auth_token', $user->getRoleNames())->plainTextToken;
+        $token = $user->createToken('auth_token')->plainTextToken;
 
         return response()->json([
             'message' => 'Login Successful',

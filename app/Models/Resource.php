@@ -19,6 +19,7 @@ class Resource extends Model
         'course_id',
         'major_id',
         'faculty_id',
+        'flagged_for_review',
     ];
 
     public function user()

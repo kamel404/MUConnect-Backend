@@ -3,8 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\Attachment;
+use App\Models\Notification;
 use App\Models\Resource;
 use App\Models\ResourceReport;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -54,16 +56,21 @@ class ResourceReportController extends Controller
                 ->count();
 
             if ($openCount >= self::REPORT_DELETE_THRESHOLD) {
-                $this->deleteResourceAndOrphanAttachments($resource);
+                // Flag for moderator review instead of auto-deleting.
+                // Auto-deletion allowed 5 coordinated users to permanently remove any
+                // resource with no admin oversight and no appeal path for the owner.
+                $resource->update(['flagged_for_review' => true]);
+
+                $this->notifyModerators($resource, $openCount);
 
                 DB::commit();
 
                 return response()->json([
-                    'message' => 'Resource deleted due to multiple reports',
-                    'deleted' => true,
+                    'message'           => 'Report submitted. This resource has been flagged for moderator review.',
+                    'deleted'           => false,
+                    'flagged'           => true,
                     'open_reports_count' => $openCount,
-                    'threshold' => self::REPORT_DELETE_THRESHOLD,
-                ], 200);
+                ], 201);
             }
 
             DB::commit();
@@ -86,9 +93,10 @@ class ResourceReportController extends Controller
     public function index(Request $request)
     {
         $minReports = max(1, (int) $request->input('min_reports', 1));
-        $perPage = max(1, (int) $request->input('per_page', 10));
+        $perPage    = max(1, (int) $request->input('per_page', 10));
+        $flaggedOnly = $request->boolean('flagged');
 
-        $resources = Resource::query()
+        $query = Resource::query()
             ->with([
                 'user',
                 'course',
@@ -100,8 +108,16 @@ class ResourceReportController extends Controller
                 'reports as open_reports_count' => function ($q) {
                     $q->where('status', ResourceReport::STATUS_OPEN);
                 },
-            ])
-            ->having('open_reports_count', '>=', $minReports)
+            ]);
+
+        if ($flaggedOnly) {
+            $query->where('flagged_for_review', true);
+        } else {
+            $query->having('open_reports_count', '>=', $minReports);
+        }
+
+        $resources = $query
+            ->orderByDesc('flagged_for_review')
             ->orderByDesc('open_reports_count')
             ->orderByDesc('created_at')
             ->paginate($perPage);
@@ -114,22 +130,31 @@ class ResourceReportController extends Controller
      */
     public function markReviewed($resourceId)
     {
-        $user = Auth::user();
-
+        $user     = Auth::user();
         $resource = Resource::findOrFail($resourceId);
 
         $updated = ResourceReport::query()
             ->where('resource_id', $resource->id)
             ->open()
             ->update([
-                'status' => ResourceReport::STATUS_REVIEWED,
+                'status'      => ResourceReport::STATUS_REVIEWED,
                 'resolved_by' => $user->id,
                 'resolved_at' => now(),
             ]);
 
+        // Clear the flag once a moderator has reviewed the reports
+        $resource->update(['flagged_for_review' => false]);
+
+        \Log::info('admin_audit', [
+            'action'      => 'reports_reviewed',
+            'actor_id'    => $user->id,
+            'resource_id' => $resource->id,
+            'count'       => $updated,
+        ]);
+
         return response()->json([
             'message' => 'Reports marked as reviewed',
-            'count' => $updated,
+            'count'   => $updated,
         ], 200);
     }
 
@@ -138,23 +163,50 @@ class ResourceReportController extends Controller
      */
     public function dismiss($resourceId)
     {
-        $user = Auth::user();
-
+        $user     = Auth::user();
         $resource = Resource::findOrFail($resourceId);
 
         $updated = ResourceReport::query()
             ->where('resource_id', $resource->id)
             ->open()
             ->update([
-                'status' => ResourceReport::STATUS_DISMISSED,
+                'status'      => ResourceReport::STATUS_DISMISSED,
                 'resolved_by' => $user->id,
                 'resolved_at' => now(),
             ]);
 
+        // Clear the flag once a moderator has dismissed the reports
+        $resource->update(['flagged_for_review' => false]);
+
+        \Log::info('admin_audit', [
+            'action'      => 'reports_dismissed',
+            'actor_id'    => $user->id,
+            'resource_id' => $resource->id,
+            'count'       => $updated,
+        ]);
+
         return response()->json([
             'message' => 'Reports dismissed',
-            'count' => $updated,
+            'count'   => $updated,
         ], 200);
+    }
+
+    private function notifyModerators(Resource $resource, int $reportCount): void
+    {
+        $moderators = User::role(['admin', 'moderator'])->get();
+
+        foreach ($moderators as $moderator) {
+            Notification::create([
+                'user_id'   => $moderator->id,
+                'sender_id' => null,
+                'type'      => 'resource_flagged',
+                'data'      => [
+                    'message'     => "Resource \"{$resource->title}\" has been reported {$reportCount} times and requires review.",
+                    'resource_id' => $resource->id,
+                    'url'         => '/admin/reports',
+                ],
+            ]);
+        }
     }
 
     private function deleteResourceAndOrphanAttachments(Resource $resource): void

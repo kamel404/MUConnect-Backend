@@ -88,6 +88,14 @@ class UserController extends Controller
         $user->is_active = !$user->is_active;
         $user->save();
 
+        \Log::info('admin_audit', [
+            'action'     => 'toggle_active',
+            'actor_id'   => auth()->id(),
+            'target_id'  => $user->id,
+            'target'     => $user->username,
+            'is_active'  => $user->is_active,
+        ]);
+
         return response()->json([
             'message'   => 'User status updated successfully',
             'is_active' => $user->is_active,
@@ -118,29 +126,22 @@ class UserController extends Controller
     }
 
     /**
-     * Show user profile
+     * Show another user's public profile — no private fields (email, roles).
      */
-    // return with major name and faculty name
     public function show($id)
     {
-        $user = User::findOrFail($id);
+        $user = User::with(['faculty:id,name', 'major:id,name'])->findOrFail($id);
         return response()->json([
-            'id' => $user->id,
-            'username' => $user->username,
-            'email' => $user->email,
-            'roles' => $user->roles->pluck('name'), // array of role names
-            'faculty' => $user->faculty,
-            'major' => $user->major,
+            'id'         => $user->id,
+            'username'   => $user->username,
             'first_name' => $user->first_name,
-            'last_name' => $user->last_name,
-            'avatar' => $user->avatar,
+            'last_name'  => $user->last_name,
+            'avatar'     => $user->avatar,
             'avatar_url' => $user->avatar_url,
-            'bio' => $user->bio,
+            'bio'        => $user->bio,
+            'faculty'    => $user->faculty,
+            'major'      => $user->major,
             'created_at' => $user->created_at,
-            'updated_at' => $user->updated_at,
-            'is_admin' => $user->hasRole('admin'),
-            'is_moderator' => $user->hasRole('moderator'),
-            'is_student' => $user->hasRole('student'),
         ]);
     }
 
@@ -150,12 +151,13 @@ class UserController extends Controller
     public function update(Request $request, $id)
     {
         $user = User::findOrFail($id);
+        $this->authorize('update', $user);
 
         $validated = $request->validate([
             'username'   => 'sometimes|required|unique:users,username,' . $id,
             'first_name' => 'sometimes|required|string',
             'last_name'  => 'sometimes|required|string',
-            'password'   => 'sometimes|required|min:6',
+            'password'   => 'sometimes|required|min:8|confirmed',
             'avatar'     => 'sometimes|nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
             'bio'        => 'sometimes|nullable|string',
         ]);
@@ -184,6 +186,7 @@ class UserController extends Controller
     public function destroy($id)
     {
         $user = User::findOrFail($id);
+        $this->authorize('delete', $user);
         $user->delete();
         return response()->json(['message' => 'User deleted successfully']);
     }
@@ -218,6 +221,14 @@ class UserController extends Controller
 
         $user->syncRoles([$validated['role']]);
 
+        \Log::info('admin_audit', [
+            'action'   => 'role_change',
+            'actor_id' => auth()->id(),
+            'target_id'=> $user->id,
+            'target'   => $user->username,
+            'new_role' => $validated['role'],
+        ]);
+
         return response()->json(['message' => 'User role updated successfully']);
     }
 
@@ -240,7 +251,7 @@ class UserController extends Controller
                     }
                 },
             ],
-            'password'   => 'required|min:6',
+            'password'   => 'required|min:8|confirmed',
             'avatar'     => 'nullable|string',
             'bio'        => 'nullable|string',
         ]);
@@ -376,8 +387,26 @@ class UserController extends Controller
             $analytics['charts'] = $charts;
         }
 
+        $isOwnProfile = ($userId === auth()->id());
+
+        // When viewing another user's profile, expose only public fields.
+        $userPayload = $isOwnProfile
+            ? $user
+            : [
+                'id'         => $user->id,
+                'username'   => $user->username,
+                'first_name' => $user->first_name,
+                'last_name'  => $user->last_name,
+                'avatar'     => $user->avatar,
+                'avatar_url' => $user->avatar_url,
+                'bio'        => $user->bio,
+                'faculty'    => $user->faculty,
+                'major'      => $user->major,
+                'created_at' => $user->created_at,
+            ];
+
         return response()->json([
-            'user' => $user,
+            'user' => $userPayload,
             'analytics' => $analytics
         ]);
     }

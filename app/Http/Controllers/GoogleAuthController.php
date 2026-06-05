@@ -18,7 +18,6 @@ class GoogleAuthController extends Controller
      */
     public function redirect()
     {
-        // Ask Google to preselect accounts from the mu.edu.lb hosted domain. Note that this is only a UI hint; we still validate on the backend.
         return Socialite::driver('google')
             ->with(['hd' => 'mu.edu.lb'])
             ->redirect();
@@ -26,133 +25,167 @@ class GoogleAuthController extends Controller
 
     /**
      * Handle the callback from Google.
+     *
+     * Instead of embedding the Sanctum token (or any sensitive data) in the
+     * redirect URL — where it would be written to browser history, server
+     * access logs, and HTTP Referer headers — we store everything in the
+     * server-side cache behind a short-lived, single-use exchange code.
+     * The frontend exchanges that code via POST /auth/google/exchange.
      */
     public function callback()
     {
         try {
-            $user = Socialite::driver('google')->user();
-            
-            // Server-side safety: ensure the returned email belongs to mu.edu.lb
-            if (!str_ends_with($user->email, '@mu.edu.lb')) {
-                // If the domain is invalid, abort the flow and notify the frontend
-                $errorData = json_encode([
-                    'message' => 'Only mu.edu.lb emails are allowed to sign in.',
-                    'error'   => 'invalid_domain'
-                ]);
-                return redirect('http://localhost:5173/google-callback?data=' . urlencode($errorData));
+            $googleUser = Socialite::driver('google')->user();
+
+            if (!str_ends_with($googleUser->email, '@mu.edu.lb')) {
+                return redirect(
+                    config('app.frontend_url') . '/google-callback?error=' .
+                    urlencode('Only @mu.edu.lb email addresses are allowed.')
+                );
             }
         } catch (Throwable $e) {
-            return response()->json([
-                'message' => 'Google authentication failed',
-                'error' => $e->getMessage()
-            ], 500);
+            return redirect(
+                config('app.frontend_url') . '/google-callback?error=' .
+                urlencode('Google authentication failed. Please try again.')
+            );
         }
-    
-        $existingUser = User::where('email', $user->email)->first();
-    
+
+        $existingUser = User::where('email', $googleUser->email)->first();
+
+        // Single-use code valid for 2 minutes — the frontend exchanges it
+        // immediately, so the window is tight by design.
+        $code = Str::random(40);
+
         if ($existingUser) {
-            // Log in the user
-            Auth::login($existingUser);
-            
-            // Create a Sanctum token for API access
             $token = $existingUser->createToken('google-auth-token')->plainTextToken;
-            
-            // Redirect to frontend with user data and token
-            $userData = json_encode([
-                'message' => 'User authenticated successfully',
-                'user' => Auth::user(),
-                'token' => $token
-            ]);
-            return redirect('http://localhost:5173/google-callback?data=' . urlencode($userData));
+
+            Cache::put('oauth_exchange_' . $code, [
+                'type'    => 'existing_user',
+                'token'   => $token,
+                'user_id' => $existingUser->id,
+            ], now()->addMinutes(2));
         } else {
             $tempToken = Str::random(40);
             Cache::put('google_auth_' . $tempToken, [
-                'email' => $user->email,
-                'name' => $user->name,
-                'google_id' => $user->id,
+                'email'     => $googleUser->email,
+                'name'      => $googleUser->name,
+                'google_id' => $googleUser->id,
             ], now()->addMinutes(30));
-            
-            // Redirect to frontend with new user data
-            $newUserData = json_encode([
-                'message' => 'Additional information required',
-                'is_new_user' => true,
+
+            Cache::put('oauth_exchange_' . $code, [
+                'type'       => 'new_user',
                 'temp_token' => $tempToken,
-                'email' => $user->email,
-                'name' => $user->name
-            ]);
-            return redirect('http://localhost:5173/google-callback?data=' . urlencode($newUserData));
+                'email'      => $googleUser->email,
+                'name'       => $googleUser->name,
+            ], now()->addMinutes(2));
         }
+
+        // Only the opaque, single-use code goes in the URL — no token, no PII.
+        return redirect(config('app.frontend_url') . '/google-callback?code=' . $code);
     }
-    
+
     /**
-     * Complete user registration with faculty and major information
+     * Exchange the one-time OAuth code for the real token / new-user data.
+     * Called by the frontend immediately after the redirect lands.
+     */
+    public function exchangeCode(Request $request)
+    {
+        $validated = $request->validate([
+            'code' => 'required|string|size:40',
+        ]);
+
+        // Cache::pull atomically gets and deletes — the code is single-use.
+        $data = Cache::pull('oauth_exchange_' . $validated['code']);
+
+        if (!$data) {
+            return response()->json(['message' => 'Invalid or expired OAuth code.'], 400);
+        }
+
+        if ($data['type'] === 'existing_user') {
+            $user = User::with(['roles', 'faculty', 'major'])->findOrFail($data['user_id']);
+
+            return response()->json([
+                'message' => 'User authenticated successfully',
+                'user'    => $user,
+                'token'   => $data['token'],
+            ]);
+        }
+
+        // new_user — return the temp_token so the frontend can proceed to
+        // /complete-google-registration.  The temp_token only unlocks the
+        // completeRegistration endpoint, it is not a Sanctum auth token.
+        return response()->json([
+            'message'     => 'Additional information required',
+            'is_new_user' => true,
+            'temp_token'  => $data['temp_token'],
+            'email'       => $data['email'],
+            'name'        => $data['name'],
+        ]);
+    }
+
+    /**
+     * Complete user registration with faculty and major information.
      */
     public function completeRegistration(Request $request)
     {
         $validated = $request->validate([
             'temp_token' => 'required|string',
             'faculty_id' => 'required|exists:faculties,id',
-            'major_id' => 'required|exists:majors,id',
-            'username' => 'required|unique:users,username'
+            'major_id'   => [
+                'required',
+                'exists:majors,id',
+                function ($attribute, $value, $fail) use ($request) {
+                    $major = \App\Models\Major::find($value);
+                    if ($major && $major->faculty_id != $request->faculty_id) {
+                        $fail('The selected major does not belong to the selected faculty.');
+                    }
+                },
+            ],
+            'username'   => 'required|unique:users,username',
         ]);
-        
-        // Retrieve the temporary stored Google data
+
         $googleData = Cache::get('google_auth_' . $validated['temp_token']);
-        
+
         if (!$googleData) {
-            return response()->json([
-                'message' => 'Registration session expired or invalid',
-            ], 400);
+            return response()->json(['message' => 'Registration session expired or invalid.'], 400);
         }
-        
-        // Create the new user with all needed information
+
         $newUser = User::create([
-            'email' => $googleData['email'],
-            'first_name' => explode(' ', $googleData['name'])[0] ?? '',
-            'last_name' => explode(' ', $googleData['name'])[1] ?? '',
-            'username' => $validated['username'],
-            'faculty_id' => $validated['faculty_id'],
-            'major_id' => $validated['major_id'],
-            'password' => bcrypt(Str::random(16)), // Set a random password
+            'email'             => $googleData['email'],
+            'first_name'        => explode(' ', $googleData['name'])[0] ?? '',
+            'last_name'         => explode(' ', $googleData['name'], 2)[1] ?? '',
+            'username'          => $validated['username'],
+            'faculty_id'        => $validated['faculty_id'],
+            'major_id'          => $validated['major_id'],
+            'password'          => bcrypt(Str::random(32)),
             'email_verified_at' => now(),
-            'is_active' => true
+            'is_active'         => true,
         ]);
-        
-        // Assign default student role
+
         $newUser->assignRole('student');
-        
-        // Remove the temporary token from cache
+
         Cache::forget('google_auth_' . $validated['temp_token']);
-        
-        // Log in the user
-        Auth::login($newUser);
-        
-        // Create a Sanctum token for API access
+
         $token = $newUser->createToken('google-auth-token')->plainTextToken;
-        
+
         return response()->json([
             'message' => 'Registration completed successfully',
-            'user' => Auth::user(),
-            'token' => $token
+            'user'    => $newUser->load(['roles', 'faculty', 'major']),
+            'token'   => $token,
         ]);
     }
-    
+
     /**
-     * Logout a user who signed in with Google
-     * Revokes their current token and logs them out
+     * Revoke the current token and log the user out.
      */
     public function logout(Request $request)
     {
-        // Revoke the token that was used to authenticate the current request
         if ($request->user()) {
             $request->user()->currentAccessToken()->delete();
         }
-        
-        // Logout from the session
+
         Auth::logout();
-        
-        return response()->json([
-            'message' => 'Successfully logged out'
-        ]);
+
+        return response()->json(['message' => 'Successfully logged out']);
     }
 }

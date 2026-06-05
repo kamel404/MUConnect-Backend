@@ -26,17 +26,19 @@ use App\Http\Controllers\ResourceReportController;
 
 
 // Auth routes (public)
-Route::post('/register', [AuthController::class, 'register']);
-Route::post('/login', [AuthController::class, 'login']);
+Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:register');
+Route::post('/login',    [AuthController::class, 'login'])->middleware('throttle:login');
 
 // Password reset routes (public)
-Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
-Route::post('/reset-password', [AuthController::class, 'resetPassword']);
-Route::post('/verify-reset-token', [AuthController::class, 'verifyResetToken']);
+Route::post('/forgot-password',   [AuthController::class, 'forgotPassword'])->middleware('throttle:forgot-password');
+Route::post('/reset-password',    [AuthController::class, 'resetPassword'])->middleware('throttle:forgot-password');
+Route::post('/verify-reset-token',[AuthController::class, 'verifyResetToken'])->middleware('throttle:forgot-password');
 
 // Email verification routes
 Route::get('/email/verify/{id}/{hash}', [\App\Http\Controllers\VerificationController::class, 'verify'])->middleware('signed')->name('verification.verify');
-Route::post('/email/resend', [\App\Http\Controllers\VerificationController::class, 'resend']);
+// 3 resend attempts per 10 minutes per IP+email to prevent inbox flooding
+Route::post('/email/resend', [\App\Http\Controllers\VerificationController::class, 'resend'])
+    ->middleware('throttle:resend-verification');
 
 // Auth routes (protected)
 Route::middleware('auth:sanctum')->group(function () {
@@ -46,6 +48,9 @@ Route::middleware('auth:sanctum')->group(function () {
 // Public routes for registration form
 Route::get('/registration/faculties', [FacultyController::class, 'index']);
 Route::get('/registration/faculties/{id}/majors', [FacultyController::class, 'getFacultyMajors']);
+
+// Google OAuth: exchange the one-time code for the real token (public, single-use)
+Route::post('/auth/google/exchange', [GoogleAuthController::class, 'exchangeCode'])->name('auth.google.exchange');
 
 // Google OAuth authentication completion route
 Route::post('/auth/google/complete-registration', [GoogleAuthController::class, 'completeRegistration'])->name('auth.google.complete');
@@ -68,11 +73,12 @@ Route::middleware(['auth:sanctum', 'role:moderator|admin'])->group(function () {
     Route::delete('/majors/{id}', [MajorController::class, 'destroy']);
     Route::get('/majors/{id}/students', [MajorController::class, 'getMajorStudents']);
 
-    // User roles management (protected)
+    // User management (protected)
+    Route::get('/users', [UserController::class, 'index']);
+    Route::post('/users', [UserController::class, 'store']);
     Route::get('/users/{id}/roles', [UserController::class, 'getUserRole']);
     Route::put('/users/{id}/roles', [UserController::class, 'updateUserRole']);
     Route::patch('/users/{id}/toggle-active', [UserController::class, 'toggleActive']);
-    Route::get('/users', [UserController::class, 'index']);
 
     // Events routes (protected)
     Route::post('/events', [EventController::class, 'store']);
@@ -138,8 +144,6 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/profile/{id}', [UserController::class, 'profile']);
     // Get recent activity
     Route::get('/profile/activity', [UserController::class, 'recentActivity']);
-    // update profile
-    Route::put('/user/{id}', [UserController::class, 'update']);
 
     // Saved Items routes
     Route::get('/saved-items', [\App\Http\Controllers\SavedItemController::class, 'index']);
@@ -156,11 +160,8 @@ Route::middleware('auth:sanctum')->group(function () {
     // User routes (protected)
     Route::get('/users/me', [UserController::class, 'me']);
     Route::get('/users/{id}', [UserController::class, 'show']);
-    Route::post('/users', [UserController::class, 'store']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
-    // Notification routes
-    Route::get('/notifications', [NotificationController::class, 'index']);
     Route::put('/notifications/{id}', [NotificationController::class, 'markAsRead']);
     Route::put('/notifications', [NotificationController::class, 'markAllAsRead']);
     Route::delete('/notifications/{id}', [NotificationController::class, 'destroy']);
